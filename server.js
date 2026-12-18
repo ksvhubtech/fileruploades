@@ -116,6 +116,15 @@ async function createApp(storageRoot = DEFAULT_STORAGE_ROOT) {
   app.disable("x-powered-by");
   app.use(express.static(PUBLIC_DIRECTORY));
 
+  app.use("/api", (_request, response, next) => {
+    response.set({
+      "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+      "Pragma": "no-cache",
+      "Expires": "0"
+    });
+    next();
+  });
+
   app.get("/api/health", (_request, response) => response.json({ status: "ok" }));
 
   app.get("/api/uploads", async (_request, response) => {
