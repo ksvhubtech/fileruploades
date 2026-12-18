@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f6fb">
+  <title>Temporary File Storage</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #172033;
+      background: #f3f6fb;
+    }
+
+    * { box-sizing: border-box; }
+
+    body { margin: 0; min-height: 100vh; padding: 48px 20px; }
+    main {
+      width: min(760px, 100%);
+      margin: 0 auto;
+      padding: 32px;
+      border: 1px solid #e0e6ef;
+      border-radius: 16px;
+      background: #fff;
+      box-shadow: 0 12px 36px #26334d12;
+    }
+
+    h1 { margin: 0 0 8px; font-size: 1.8rem; }
+    h2 { margin-top: 32px; }
+    p { line-height: 1.55; }
+    .intro, .notice, .meta { color: #58657a; }
+
+    .drop-zone {
+      display: grid;
+      min-height: 160px;
+      margin: 24px 0;
+      padding: 24px;
+      place-content: center;
+      gap: 12px;
+      border: 2px dashed #a9b7cb;
+      border-radius: 12px;
+      text-align: center;
+      transition: background .15s, border-color .15s;
+    }
+
+    .drop-zone.dragging { border-color: #315fd4; background: #f0f4ff; }
+    button, .button {
+      display: inline-block;
+      width: fit-content;
+      padding: 10px 16px;
+      border: 0;
+      border-radius: 8px;
+      background: #315fd4;
+      color: white;
+      font: inherit;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    button:hover, .button:hover { background: #244ba9; }
+    button:disabled { cursor: wait; opacity: .65; }
+    button:focus-visible, .button:focus-visible, textarea:focus-visible {
+      outline: 3px solid #8eacff;
+      outline-offset: 3px;
+    }
+
+    input[type="file"] {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      clip-path: inset(50%);
+    }
+
+    .text-form { display: grid; gap: 12px; }
+    textarea {
+      width: 100%;
+      min-height: 120px;
+      padding: 12px;
+      border: 1px solid #cbd4e1;
+      border-radius: 8px;
+      font: inherit;
+      resize: vertical;
+    }
+
+    .file-list { display: grid; gap: 12px; padding: 0; list-style: none; }
+    .file-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px;
+      border: 1px solid #e0e6ef;
+      border-radius: 10px;
+    }
+
+    .file-info { min-width: 0; }
+    .file-name { overflow-wrap: anywhere; font-weight: 600; }
+    .meta { margin-top: 4px; font-size: .9rem; }
+    .file-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: 8px; }
+    .delete-button { background: #a83232; }
+    .delete-button:hover { background: #842626; }
+    .empty { color: #58657a; }
+    #status { min-height: 1.5em; color: #315fd4; }
+
+    @media (max-width: 540px) {
+      body { padding: 20px 12px; }
+      main { padding: 22px 16px; }
+      .file-item { align-items: flex-start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Temporary File Storage</h1>
+    <p class="intro">Share files or text with anyone using this site. Uploads are available from any device and automatically expire after 48 hours.</p>
+
+    <section class="drop-zone" id="drop-zone" aria-label="File upload area">
+      <div>Drop one or more files here, or choose from your device.</div>
+      <label class="button" for="file-input">Choose files</label>
+      <input id="file-input" type="file" multiple>
+    </section>
+
+    <form class="text-form" id="text-form">
+      <label for="text-input"><strong>Share text</strong></label>
+      <textarea id="text-input" maxlength="10485760" placeholder="Type or paste text to share (up to 10 MB)." required></textarea>
+      <button type="submit">Save text</button>
+    </form>
+
+    <p id="status" role="status" aria-live="polite"></p>
+    <h2>Shared uploads</h2>
+    <ul class="file-list" id="file-list"></ul>
+    <p class="notice">Uploads are public to anyone who can visit this site. Only the browser used to upload an item can delete it; anyone can view and download it. Files are stored on the server's persistent volume and removed after 48 hours. The server's default maximum file size is 2 GB; Railway or your plan may impose additional upload or storage limits. Add a Railway Volume mounted at <code>/data</code> before deploying, or uploads will not survive service restarts.</p>
+  </main>
+
+  <script>
+    "use strict";
+
+    const fileInput = document.getElementById("file-input");
+    const dropZone = document.getElementById("drop-zone");
+    const fileList = document.getElementById("file-list");
+    const status = document.getElementById("status");
+    const textForm = document.getElementById("text-form");
+    const textInput = document.getElementById("text-input");
+    const STORAGE_KEY = "temporary-file-storage-delete-tokens";
+    const sessionDeleteTokens = {};
+
+    function getDeleteTokens() {
+      try {
+        return { ...JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"), ...sessionDeleteTokens };
+      } catch {
+        return { ...sessionDeleteTokens };
+      }
+    }
+
+    async function request(url, options) {
+      const response = await fetch(url, options);
+      if (!response.ok) {
+        let message = `Request failed (${response.status}).`;
+        try {
+          message = (await response.json()).error || message;
+        } catch {
+          // Keep the HTTP status message for non-JSON responses.
+        }
+        throw new Error(message);
+      }
+      return response.status === 204 ? null : response.json();
+    }
+
+    function formatSize(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      const units = ["KB", "MB", "GB", "TB"];
+      let size = bytes / 1024;
+      let unit = 0;
+      while (size >= 1024 && unit < units.length - 1) {
+        size /= 1024;
+        unit += 1;
+      }
+      return `${size.toFixed(1)} ${units[unit]}`;
+    }
+
+    function rememberDeleteToken(upload) {
+      const tokens = getDeleteTokens();
+      tokens[upload.id] = upload.deleteToken;
+      sessionDeleteTokens[upload.id] = upload.deleteToken;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+      } catch {
+        status.textContent = "Upload saved. This browser could not persist its delete control after closing the page.";
+      }
+    }
+
+    function renderFiles(files) {
+      fileList.replaceChildren();
+      if (files.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "empty";
+        empty.textContent = "No uploads yet.";
+        fileList.append(empty);
+        return;
+      }
+
+      const tokens = getDeleteTokens();
+      for (const file of files) {
+        const item = document.createElement("li");
+        item.className = "file-item";
+
+        const info = document.createElement("div");
+        info.className = "file-info";
+        const name = document.createElement("div");
+        name.className = "file-name";
+        name.textContent = file.name;
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.textContent = `${formatSize(file.size)} · Expires ${new Date(file.expiresAt).toLocaleString()}`;
+        info.append(name, meta);
+
+        const actions = document.createElement("div");
+        actions.className = "file-actions";
+        const download = document.createElement("a");
+        download.className = "button";
+        download.href = `/api/uploads/${encodeURIComponent(file.id)}/download`;
+        download.textContent = "Download";
+        actions.append(download);
+
+        if (tokens[file.id]) {
+          const remove = document.createElement("button");
+          remove.className = "delete-button";
+          remove.type = "button";
+          remove.textContent = "Delete";
+          remove.addEventListener("click", async () => {
+            remove.disabled = true;
+            try {
+              await request(`/api/uploads/${encodeURIComponent(file.id)}`, {
+                method: "DELETE",
+                headers: { "x-delete-token": tokens[file.id] }
+              });
+              delete tokens[file.id];
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+              await refresh();
+              status.textContent = `Deleted ${file.name}.`;
+            } catch (error) {
+              remove.disabled = false;
+              status.textContent = `Could not delete ${file.name}: ${error.message}`;
+            }
+          });
+          actions.append(remove);
+        }
+
+        item.append(info, actions);
+        fileList.append(item);
+      }
+    }
+
+    async function refresh() {
+      const files = await request("/api/uploads");
+      renderFiles(files);
+    }
+
+    async function uploadFile(file) {
+      const data = new FormData();
+      data.append("file", file);
+      const result = await request("/api/uploads", { method: "POST", body: data });
+      rememberDeleteToken(result);
+    }
+
+    async function addFiles(files) {
+      if (files.length === 0) return;
+      fileInput.disabled = true;
+      status.textContent = `Uploading ${files.length} file${files.length === 1 ? "" : "s"}…`;
+      const failures = [];
+      let uploaded = 0;
+
+      for (const file of files) {
+        try {
+          await uploadFile(file);
+          uploaded += 1;
+        } catch (error) {
+          failures.push(`${file.name}: ${error.message}`);
+        }
+      }
+
+      await refresh();
+      const success = uploaded ? `Uploaded ${uploaded} file${uploaded === 1 ? "" : "s"}.` : "";
+      status.textContent = [success, ...failures].filter(Boolean).join(" ");
+      fileInput.value = "";
+      fileInput.disabled = false;
+    }
+
+    fileInput.addEventListener("change", () => addFiles(Array.from(fileInput.files)));
+    dropZone.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      dropZone.classList.add("dragging");
+    });
+    dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragging"));
+    dropZone.addEventListener("drop", (event) => {
+      event.preventDefault();
+      dropZone.classList.remove("dragging");
+      addFiles(Array.from(event.dataTransfer.files));
+    });
+
+    textForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const submit = textForm.querySelector("button");
+      submit.disabled = true;
+      status.textContent = "Saving text…";
+      try {
+        const result = await request("/api/text", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: textInput.value })
+        });
+        rememberDeleteToken(result);
+        textInput.value = "";
+        await refresh();
+        status.textContent = "Text saved.";
+      } catch (error) {
+        status.textContent = `Could not save text: ${error.message}`;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    refresh().catch((error) => {
+      status.textContent = `Could not load shared uploads: ${error.message}`;
+    });
+    window.setInterval(() => {
+      refresh().catch((error) => {
+        status.textContent = `Could not refresh shared uploads: ${error.message}`;
+      });
+    }, 60000);
+  </script>
+</body>
+</html>
