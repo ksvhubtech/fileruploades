@@ -156,8 +156,11 @@
       }
     }
 
-    async function request(url, options) {
-      const response = await fetch(url, options);
+    async function request(url, options = {}) {
+      const response = await fetch(url, {
+        ...options,
+        cache: "no-store"
+      });
       if (!response.ok) {
         let message = `Request failed (${response.status}).`;
         try {
