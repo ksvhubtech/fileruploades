@@ -114,6 +114,7 @@ async function createApp(storageRoot = DEFAULT_STORAGE_ROOT) {
 
   const app = express();
   app.disable("x-powered-by");
+  app.disable("etag");
   app.use(express.static(PUBLIC_DIRECTORY));
 
   app.use("/api", (_request, response, next) => {
